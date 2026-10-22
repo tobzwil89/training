@@ -66,8 +66,18 @@ function nextDay() {
   var t = today(), list = sessionList();
   var todays = list.filter(function (s) { return s.date === t; });
   if (todays.length) return todays[0].day;
-  if (!list.length) return ORDER[0];
-  return ORDER[(ORDER.indexOf(list[0].day) + 1) % ORDER.length];
+  // current cycle = most recent trainings until a day repeats; suggest the first day not yet done
+  var done = [];
+  for (var i = 0; i < list.length; i++) { if (done.indexOf(list[i].day) >= 0) break; done.push(list[i].day); }
+  if (done.length >= ORDER.length) return ORDER[0];
+  for (var j = 0; j < ORDER.length; j++) if (done.indexOf(ORDER[j]) < 0) return ORDER[j];
+  return ORDER[0];
+}
+function cycleDone() {
+  var list = sessionList(), done = [];
+  for (var i = 0; i < list.length; i++) { if (done.indexOf(list[i].day) >= 0) break; done.push(list[i].day); }
+  if (done.length >= ORDER.length) done = [];
+  return done;
 }
 
 /* ================= feedback ================= */
@@ -93,7 +103,7 @@ function render() {
   var cur = state.sessions[sid];
   var count = cur ? d.ex.filter(function (e) { return (cur.log[e.id] || []).some(filled) || (cur.log[e.id + "~alt"] || []).some(filled); }).length : 0;
   var h = '<div class="days" role="group" aria-label="Trainingstag">' + DAYS.map(function (x) {
-    return '<button type="button" data-day="' + x.id + '" aria-pressed="' + (x.id === day) + '">' + x.label + '<small>' + (x.id === sug ? "heute dran" : x.short) + '</small></button>';
+    return '<button type="button" data-day="' + x.id + '" aria-pressed="' + (x.id === day) + '">' + x.label + '<small>' + (x.id === sug ? "heute dran" : (cycleDone().indexOf(x.id) >= 0 && !(cur && cur.day === x.id) ? "✓ " : "") + x.short) + '</small></button>';
   }).join("") + '</div>';
   if (!sync.repo) h += '<p class="note">Deine Daten liegen nur auf diesem Handy. Richte unter <b>Verlauf → Sicherung</b> die automatische Sicherung ein.</p>';
   h += '<div class="daymeta"><span>' + esc(d.focus) + '</span><span>' + count + ' von ' + d.ex.length + ' Übungen erledigt</span></div>';
@@ -106,6 +116,8 @@ function exHtml(e, cur) {
   var entry = cur && cur.log[key] || [];
   var hist = history(key, cur && cur.id), last = hist[0];
   var ss = slots(e), wi = workIdx(e);
+  var extra = cur && cur.extra && cur.extra[key] || 0;
+  for (var xi = 0; xi < extra; xi++) ss.push({ kind: "extra", label: "Extra " + (xi + 1), target: "freiwillig" });
   var h = '<article class="card" id="ex-' + e.id + '"><div class="ex-head"><div><h3>' + esc(v.name) + '</h3><p class="muscle">' + esc(e.m) + '</p></div>';
   if (e.alt) h += '<button type="button" class="alt-btn" data-alt="' + e.id + '" aria-pressed="' + alt + '">' + (alt ? "Zur Maschine" : "Alternative") + '</button>';
   h += '</div><div class="chips">';
@@ -122,6 +134,7 @@ function exHtml(e, cur) {
       '<label class="field"><input id="in-' + e.id + '-' + i + '-kg" data-ex="' + e.id + '" data-i="' + i + '" data-f="kg" inputmode="decimal" autocomplete="off" enterkeyhint="next" aria-label="' + esc(v.name + " " + s.label) + ' Gewicht" placeholder="' + esc(kgPh) + '" value="' + (val.kg != null ? esc(num(val.kg)) : "") + '"><em>kg</em></label>' +
       '<label class="field"><input id="in-' + e.id + '-' + i + '-r" data-ex="' + e.id + '" data-i="' + i + '" data-f="r" inputmode="numeric" autocomplete="off" enterkeyhint="next" aria-label="' + esc(v.name + " " + s.label) + ' Wiederholungen" placeholder="' + esc(rPh) + '" value="' + (val.r != null ? esc(val.r) : "") + '"><em>Wdh.</em></label></div>';
   }).join("") + '</div>';
+  h += '<div class="btnrow"><button type="button" class="alt-btn" data-addset="' + e.id + '">+ Satz hinzufügen</button>' + (extra ? '<button type="button" class="alt-btn" data-delset="' + e.id + '">Letzten Extra-Satz entfernen</button>' : '') + '</div>';
   h += '<div id="fb-' + e.id + '">' + fbHtml(e, entry) + '</div>';
   h += '<details><summary>Technik</summary><div class="tech">';
   if (v.img) h += '<div class="pics"><img loading="lazy" src="img/' + v.img + '_0.jpg" alt="Startposition"><img loading="lazy" src="img/' + v.img + '_1.jpg" alt="Endposition"></div>';
@@ -324,6 +337,21 @@ document.addEventListener("click", function (ev) {
   if (b.dataset.alt) {
     var id = b.dataset.alt; state.alt[id] = !state.alt[id]; save(); render();
     var el = document.getElementById("ex-" + id); if (el) el.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  if (b.dataset.addset || b.dataset.delset) {
+    var ex = EX[b.dataset.addset || b.dataset.delset], sid = today() + "_" + day;
+    var cs = state.sessions[sid] || (state.sessions[sid] = { id: sid, date: today(), day: day, log: {} });
+    var k = variantKey(ex, isAlt(ex)); cs.extra = cs.extra || {};
+    if (b.dataset.addset) cs.extra[k] = (cs.extra[k] || 0) + 1;
+    else {
+      cs.extra[k] = Math.max(0, (cs.extra[k] || 0) - 1);
+      var arr = cs.log[k]; var base = slots(ex).length + cs.extra[k];
+      if (arr && arr.length > base) arr.length = base;
+    }
+    save(); render();
+    var card = document.getElementById("ex-" + ex.id); if (card) card.scrollIntoView({ block: "nearest" });
+    if (b.dataset.addset) { var ins = card && card.querySelectorAll('input[data-f="kg"]'); if (ins && ins.length) ins[ins.length - 1].focus(); }
     return;
   }
   if (b.id === "export") return exportData();
