@@ -1,5 +1,5 @@
 // Offline cache: the app shell is cached on install, images as they are first shown.
-const CACHE = "bg-v2-3";
+const CACHE = "bg-v2-4";
 const SHELL = ["./", "index.html", "app.js", "data.js", "manifest.webmanifest", "icon-180.png", "icon-192.png", "icon-512.png"];
 
 self.addEventListener("install", (e) => {

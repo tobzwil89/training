@@ -39,6 +39,41 @@ function round05(n) { return Math.round(n * 2) / 2; }
 
 var EX = {}, ORDER = DAYS.map(function (d) { return d.id; });
 DAYS.forEach(function (d) { d.ex.forEach(function (e) { if (!EX[e.id]) EX[e.id] = e; }); });
+(typeof RETIRED !== "undefined" ? RETIRED : []).forEach(function (e) { if (!EX[e.id]) { e.retired = true; EX[e.id] = e; } });
+function dayOfEx(id) { var d = DAYS.find(function (x) { return x.ex.some(function (e) { return e.id === id; }); }); return d ? d.id : null; }
+
+/* one-time data migrations after plan changes */
+function migrate() {
+  state.migrations = state.migrations || [];
+  if (state.migrations.indexOf("2026-10-23") < 0) {
+    var ss = state.sessions;
+    Object.keys(ss).forEach(function (k) {
+      var s = ss[k], L = s.log || {}, X = s.extra || {};
+      function move(from, to) { if (L[from]) { if (!L[to]) L[to] = L[from]; delete L[from]; } if (X[from] != null) { X[to] = X[from]; delete X[from]; } }
+      if (s.date < "2026-10-23") {
+        // exercises that gained a warm-up set: shift old entries one slot back
+        ["dbr", "dbr~alt", "rdm", "hyp", "cco", "cco~alt", "bc", "bc~alt", "sld", "sld~alt", "slc", "scs"].forEach(function (key) { if (L[key]) L[key].unshift({}); });
+      }
+      if (s.date === "2026-10-23") { move("ibp~alt", "ibp"); move("bc~alt", "bc"); }
+      move("cp", "dbb~alt");
+    });
+    // back extensions logged under a separate "Tag 2" entry on 23.10. belong to that day's training
+    var a = ss["2026-10-23_2"], b = ss["2026-10-23_4"];
+    if (a && b && a.log && a.log.hyp && !b.log.hyp) { b.log.hyp = a.log.hyp; b.added = (b.added || []).concat(["hyp"]); delete ss["2026-10-23_2"]; }
+    state.alt.ibp = false; state.alt.bc = false;
+    // extra counters: whatever does not fit into the regular slots is an extra set
+    Object.keys(ss).forEach(function (k) {
+      var s = ss[k]; s.extra = {};
+      Object.keys(s.log || {}).forEach(function (key) {
+        var e = EX[key.replace("~alt", "")]; if (!e) return;
+        var over = (s.log[key] || []).length - slots(e).length; if (over > 0) s.extra[key] = over;
+      });
+    });
+    state.migrations.push("2026-10-23");
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+  }
+}
+migrate();
 
 function slots(e) {
   var s = e.warm.map(function (r, i) { return { kind: "warm", label: "Aufw. " + (i + 1), target: r + " Wdh." }; });
@@ -55,7 +90,7 @@ function e1rm(x) { return x && x.kg != null && x.r ? x.kg * (1 + x.r / 30) : nul
 
 function sessionList() {
   return Object.keys(state.sessions).map(function (k) { return state.sessions[k]; })
-    .filter(function (s) { return Object.keys(s.log || {}).some(function (k) { return (s.log[k] || []).some(filled); }); })
+    .filter(function (s) { return Object.keys(s.log || {}).some(function (k) { return (s.log[k] || []).some(filled); }) || (s.cardio && (s.cardio.min != null || s.cardio.km != null)); })
     .sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : ORDER.indexOf(b.day) - ORDER.indexOf(a.day); });
 }
 function history(key, beforeId) {
@@ -107,9 +142,37 @@ function render() {
   }).join("") + '</div>';
   if (!sync.repo) h += '<p class="note">Deine Daten liegen nur auf diesem Handy. Richte unter <b>Verlauf → Sicherung</b> die automatische Sicherung ein.</p>';
   h += '<div class="daymeta"><span>' + esc(d.focus) + '</span><span>' + count + ' von ' + d.ex.length + ' Übungen erledigt</span></div>';
-  h += '<div class="list">' + d.ex.map(function (e) { return exHtml(e, cur); }).join("") + '</div>';
+  var cd = cur && cur.cardio || {}, lastC = history_cardio(cur && cur.id)[0];
+  h += '<article class="card" id="cardio"><div class="ex-head"><div><h3>Rad zum Aufwärmen</h3><p class="muscle">5–10 Minuten, locker</p></div></div>' +
+    (lastC ? '<p class="last">Letztes Mal: ' + esc(cardioText(lastC.c)) + '</p>' : '') +
+    '<div class="set" style="grid-template-columns:1fr 1fr 1fr">' +
+    cfield("min", "Min.", cd.min, lastC && lastC.c.min, "numeric") + cfield("km", "km", cd.km, lastC && lastC.c.km, "decimal") + cfield("hr", "Puls", cd.hr, lastC && lastC.c.hr, "numeric") +
+    '</div>' + (cd.min && cd.km ? '<p class="hint">Ø ' + num(cd.km / cd.min * 60) + ' km/h</p>' : '') + '</article>';
+  h += '<div class="list" style="margin-top:12px">' + d.ex.map(function (e) { return exHtml(e, cur); }).join("") + '</div>';
+  var added = (cur && cur.added) || [];
+  if (added.length) h += '<h2 style="margin-top:16px">Zusätzlich</h2><div class="list" style="margin-top:8px">' + added.map(function (id) { return EX[id] ? exHtml(EX[id], cur) : ""; }).join("") + '</div>';
+  var others = [];
+  DAYS.forEach(function (o) { if (o.id === day) return; o.ex.forEach(function (e) { if (added.indexOf(e.id) < 0 && d.ex.indexOf(e) < 0 && !others.some(function (x) { return x.e.id === e.id; })) others.push({ d: o, e: e }); }); });
+  h += '<div class="card" style="margin-top:12px"><label class="hint" for="addex">Übung aus einem anderen Tag hinzufügen</label><select id="addex"><option value="">Übung wählen …</option>' +
+    DAYS.filter(function (o) { return o.id !== day; }).map(function (o) { return '<optgroup label="' + esc(o.label + " · " + o.short) + '">' + others.filter(function (x) { return x.d === o; }).map(function (x) { return '<option value="' + x.e.id + '">' + esc(x.e.main.name) + '</option>'; }).join("") + '</optgroup>'; }).join("") + '</select></div>';
   h += '<p class="hint">Alles wird sofort beim Tippen gespeichert. Ein Abschließen gibt es nicht: Was du heute an diesem Tag einträgst, landet in einem Training.</p>';
   $("#main").innerHTML = h;
+}
+function cfield(f, unit, val, ph, mode) {
+  return '<label class="field"><input id="cardio-' + f + '" data-cardio="' + f + '" inputmode="' + mode + '" autocomplete="off" aria-label="Cardio ' + unit + '" placeholder="' + (ph != null ? esc(num(ph)) : "") + '" value="' + (val != null ? esc(num(val)) : "") + '"><em>' + unit + '</em></label>';
+}
+function cardioText(c) {
+  var p = [];
+  if (c.min != null) p.push(num(c.min) + " Min.");
+  if (c.km != null) p.push(num(c.km) + " km");
+  if (c.min && c.km) p.push(num(c.km / c.min * 60) + " km/h");
+  if (c.hr != null) p.push("Puls " + num(c.hr));
+  return p.join(" · ");
+}
+function history_cardio(beforeId) {
+  return Object.keys(state.sessions).map(function (k) { return state.sessions[k]; })
+    .filter(function (s) { return s.id !== beforeId && s.cardio && (s.cardio.min != null || s.cardio.km != null); })
+    .sort(function (a, b) { return a.date < b.date ? 1 : -1; }).map(function (s) { return { date: s.date, c: s.cardio }; });
 }
 function exHtml(e, cur) {
   var alt = isAlt(e), v = alt ? e.alt : e.main, key = variantKey(e, alt);
@@ -122,13 +185,20 @@ function exHtml(e, cur) {
   if (e.alt) h += '<button type="button" class="alt-btn" data-alt="' + e.id + '" aria-pressed="' + alt + '">' + (alt ? "Zur Maschine" : "Alternative") + '</button>';
   h += '</div><div class="chips">';
   h += (v.reserve ? '<span class="chip bad">1–2 Wdh. Reserve</span>' : '<span class="chip plate">bis Versagen</span>');
-  if (alt && e.perHand.indexOf("alt") >= 0) h += '<span class="chip">kg pro Hantel</span>';
+  if (e.perHand.indexOf(alt ? "alt" : "main") >= 0) h += '<span class="chip">kg pro Hantel</span>';
   if (e.side) h += '<span class="chip">pro Seite</span>';
   h += '</div>';
   h += '<p class="last">' + (last ? "Letztes Mal (" + esc(fmtDate(last.date)) + "): " + esc(setsText(e, last.sets)) : "Noch kein Eintrag für diese Variante") + '</p>';
+  var sg = suggest(e, last);
+  if (sg) h += '<p class="chip plate" style="align-self:flex-start;font-size:.86rem;padding:5px 10px">' + esc(sg.text) + '</p>';
   h += '<div class="sets">' + ss.map(function (s, i) {
     var val = entry[i] || {}, p = (last && last.sets[i]) || {};
     var kgPh = p.kg != null ? num(p.kg) : "", rPh = p.r != null ? p.r : "";
+    if (sg && sg.kg != null) {
+      if (s.kind === "work") kgPh = num(sg.kg);
+      if (s.kind === "warm") { var nW = e.warm.length; kgPh = num(Math.round(sg.kg * (nW === 1 ? 0.5 : (i === 0 ? 0.5 : 0.75)) / 2.5) * 2.5); rPh = e.warm[i]; }
+      if (s.kind === "back") kgPh = num(round05(sg.kg * 0.8));
+    }
     if (s.kind === "back" && entry[wi] && entry[wi].kg != null) kgPh = num(round05(entry[wi].kg * 0.8));
     return '<div class="set' + (s.kind === "warm" ? "" : " work") + '"><div class="lbl">' + s.label + '<span>' + esc(s.target) + '</span></div>' +
       '<label class="field"><input id="in-' + e.id + '-' + i + '-kg" data-ex="' + e.id + '" data-i="' + i + '" data-f="kg" inputmode="decimal" autocomplete="off" enterkeyhint="next" aria-label="' + esc(v.name + " " + s.label) + ' Gewicht" placeholder="' + esc(kgPh) + '" value="' + (val.kg != null ? esc(num(val.kg)) : "") + '"><em>kg</em></label>' +
@@ -153,6 +223,28 @@ function setsText(e, sets) {
   if (out.length) return out.join(" · ");
   var w = (sets || []).filter(filled);
   return w.length ? w.map(fmtSet).join(" · ") + " (nur Aufwärmen)" : "–";
+}
+function topSet(e, sets) {
+  // heaviest set from the work slot on (back-off slot excluded)
+  var wi = workIdx(e), best = null;
+  for (var i = wi; i < (sets || []).length; i++) {
+    if (e.back && i === wi + 1) continue;
+    var x = sets[i]; if (!x || x.kg == null || x.r == null) continue;
+    if (!best || x.kg > best.kg || (x.kg === best.kg && x.r > best.r)) best = x;
+  }
+  return best;
+}
+function suggest(e, last) {
+  var t = last && topSet(e, last.sets); if (!t) return null;
+  var step = t.kg >= 40 ? 5 : 2.5;
+  if (t.kg === 0 && t.r >= e.hi) return { kg: null, text: "Mit Zusatzgewicht arbeiten, z. B. eine 5-kg-Scheibe." };
+  if (t.r >= e.hi) {
+    var odd = Math.abs(t.kg / 2.5 - Math.round(t.kg / 2.5)) > 0.01; // cable stacks with uneven steps
+    if (odd) return { kg: round05(t.kg + 2.5), text: "Heute eine Stufe mehr als " + num(t.kg) + " kg (letztes Mal " + num(t.kg) + " × " + t.r + ")." };
+    return { kg: t.kg + step, text: "Heute " + num(t.kg + step) + " kg anpeilen (letztes Mal " + num(t.kg) + " × " + t.r + ")." };
+  }
+  if (t.r < e.lo) return { kg: Math.max(0, t.kg - step), text: "Heute " + num(Math.max(0, t.kg - step)) + " kg, letztes Mal waren " + num(t.kg) + " kg zu schwer." };
+  return { kg: t.kg, text: "Heute " + num(t.kg) + " kg halten und auf " + Math.min(e.hi, t.r + 1) + " Wdh. kommen." };
 }
 function fmtSet(x) { return (x.kg != null ? num(x.kg) + " kg" : "–") + (x.r != null ? " × " + x.r : ""); }
 
@@ -180,14 +272,14 @@ function renderHistory() {
   var keys = {};
   list.forEach(function (s) { Object.keys(s.log).forEach(function (k) { if ((s.log[k] || []).some(filled) && variantOf(k)) keys[k] = 1; }); });
   var keyList = [];
-  DAYS.forEach(function (d) { d.ex.forEach(function (e) { [e.id, e.id + "~alt"].forEach(function (k) { if (keys[k] && keyList.indexOf(k) < 0) keyList.push(k); }); }); });
+  DAYS.concat([{ id: "x", label: "Nicht mehr im Plan", short: "", ex: RETIRED }]).forEach(function (d) { d.ex.forEach(function (e) { [e.id, e.id + "~alt"].forEach(function (k) { if (keys[k] && keyList.indexOf(k) < 0) keyList.push(k); }); }); });
   h += '<section class="card"><h2>Fortschritt pro Übung</h2>';
   if (!keyList.length) h += '<p class="empty">Noch keine Einträge.</p>';
   else {
     if (!histKey || keyList.indexOf(histKey) < 0) histKey = keyList[0];
-    h += '<label class="hint" for="exsel">Übung</label><select id="exsel">' + DAYS.map(function (d) {
+    h += '<label class="hint" for="exsel">Übung</label><select id="exsel">' + DAYS.concat([{ id: "x", label: "Nicht mehr im Plan", short: "", ex: RETIRED }]).map(function (d) {
       var opts = keyList.filter(function (k) { return d.ex.some(function (e) { return e.id === k.replace("~alt", ""); }); });
-      return opts.length ? '<optgroup label="' + esc(d.label + " · " + d.short) + '">' + opts.map(function (k) { return '<option value="' + k + '"' + (k === histKey ? " selected" : "") + '>' + esc(variantOf(k).v.name) + '</option>'; }).join("") + '</optgroup>' : "";
+      return opts.length ? '<optgroup label="' + esc(d.short ? d.label + " · " + d.short : d.label) + '">' + opts.map(function (k) { return '<option value="' + k + '"' + (k === histKey ? " selected" : "") + '>' + esc(variantOf(k).v.name) + '</option>'; }).join("") + '</optgroup>' : "";
     }).join("") + '</select>';
     h += exProgress(histKey);
   }
@@ -204,6 +296,12 @@ function renderHistory() {
     h += '</tbody></table></div></section>';
   }
 
+  var hc = history_cardio();
+  if (hc.length) {
+    h += '<section class="card"><h2>Rad</h2><div class="tablewrap"><table><thead><tr><th>Datum</th><th class="num">Min.</th><th class="num">km</th><th class="num">km/h</th><th class="num">Puls</th></tr></thead><tbody>' +
+      hc.map(function (x) { var c = x.c; return '<tr><td>' + esc(fmtDate(x.date)) + '</td><td class="num">' + num(c.min) + '</td><td class="num">' + num(c.km) + '</td><td class="num">' + (c.min && c.km ? num(c.km / c.min * 60) : "–") + '</td><td class="num">' + num(c.hr) + '</td></tr>'; }).join("") +
+      '</tbody></table></div><p class="hint">Bei gleicher Dauer: mehr km bei gleichem oder niedrigerem Puls heißt, deine Ausdauer wird besser.</p></section>';
+  }
   // sessions
   h += '<section class="card"><h2>Alle Trainings</h2>' + (list.length ? list.map(function (s) {
     var d = DAYS.find(function (x) { return x.id === s.day; }) || { label: "Tag " + s.day, short: "" };
@@ -365,6 +463,14 @@ document.addEventListener("click", function (ev) {
 document.addEventListener("input", function (ev) {
   var t = ev.target;
   if (t.id === "expstart") { if (t.value) { state.experimentStart = t.value; save(); } return; }
+  if (t.dataset && t.dataset.cardio) {
+    var sidc = today() + "_" + day;
+    var cc = state.sessions[sidc] || (state.sessions[sidc] = { id: sidc, date: today(), day: day, log: {} });
+    cc.cardio = cc.cardio || {};
+    var rv = t.value.trim().replace(",", "."), nv = rv === "" ? null : Number(rv);
+    cc.cardio[t.dataset.cardio] = (nv == null || isNaN(nv)) ? null : nv;
+    save(); return;
+  }
   if (!t.dataset || !t.dataset.ex) return;
   var e = EX[t.dataset.ex], i = +t.dataset.i, f = t.dataset.f;
   var sid = today() + "_" + day;
@@ -385,6 +491,12 @@ document.addEventListener("input", function (ev) {
 document.addEventListener("change", function (ev) {
   if (ev.target.id === "exsel") { histKey = ev.target.value; render(); var c = document.getElementById("exsel"); if (c) c.scrollIntoView({ block: "start" }); }
   if (ev.target.id === "import") importData(ev.target.files && ev.target.files[0]);
+  if (ev.target.id === "addex" && ev.target.value) {
+    var id = ev.target.value, sid = today() + "_" + day;
+    var cs = state.sessions[sid] || (state.sessions[sid] = { id: sid, date: today(), day: day, log: {} });
+    cs.added = (cs.added || []).concat([id]); save(); render();
+    var card = document.getElementById("ex-" + id); if (card) card.scrollIntoView({ block: "start" });
+  }
 });
 document.addEventListener("keydown", function (ev) {
   if (ev.key !== "Enter" || !ev.target.dataset || !ev.target.dataset.ex) return;
