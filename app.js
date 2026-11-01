@@ -121,7 +121,7 @@ function judge(e, x) {
   if (e.hi && x.r > e.hi) return { cls: "warn", text: x.r + " Wdh. liegt über dem Ziel. Nächstes Mal schwerer, sonst ist es kein echtes Versagen." };
   if (e.hi && x.r === e.hi) return { cls: "good", text: "Obergrenze geschafft. Nächstes Mal eine Stufe mehr (ca. +2,5 kg)." };
   if (x.r >= e.lo) return { cls: "good", text: "Im Zielbereich. Gewicht halten, bis du " + e.hi + " schaffst." };
-  return { cls: "bad", text: "Unter dem Ziel. Nächstes Mal etwas leichter." };
+  return { cls: "bad", text: "Unter dem Ziel. Nächstes Mal ca. " + num(nextKg(e, x).kg) + " kg für " + e.lo + "–" + e.hi + " Wdh." };
 }
 
 /* ================= view state ================= */
@@ -214,7 +214,7 @@ function exHtml(e, cur) {
   return h;
 }
 function fbHtml(e, entry) {
-  var j = judge(e, entry[workIdx(e)]);
+  var j = judge(e, topSet(e, entry) || entry[workIdx(e)]);
   return j ? '<p class="feedback ' + j.cls + '">' + esc(j.text) + '</p>' : "";
 }
 function setsText(e, sets) {
@@ -224,27 +224,35 @@ function setsText(e, sets) {
   var w = (sets || []).filter(filled);
   return w.length ? w.map(fmtSet).join(" · ") + " (nur Aufwärmen)" : "–";
 }
+function nextKg(e, x) {
+  // weight to aim for next time, derived from a single set
+  var step = x.kg >= 40 ? 5 : 2.5;
+  if (x.r >= e.hi) {
+    var odd = Math.abs(x.kg / 2.5 - Math.round(x.kg / 2.5)) > 0.01; // cable stacks with uneven steps
+    return { kg: odd ? round05(x.kg + 2.5) : x.kg + step, why: "up" };
+  }
+  if (x.r >= e.lo) return { kg: x.kg, why: "hold" };
+  // below the target range: convert the estimated 1RM to a weight for the upper rep target
+  var w = Math.floor(e1rm(x) / (1 + e.hi / 30) / 2.5) * 2.5;
+  return { kg: Math.max(0, Math.min(w, x.kg - 2.5)), why: "calc" };
+}
 function topSet(e, sets) {
-  // heaviest set from the work slot on (back-off slot excluded)
+  // reference set = the set (work slot on, 2. Satz and extras included) that allows the highest weight next time
   var wi = workIdx(e), best = null;
   for (var i = wi; i < (sets || []).length; i++) {
-    if (e.back && i === wi + 1) continue;
     var x = sets[i]; if (!x || x.kg == null || x.r == null) continue;
-    if (!best || x.kg > best.kg || (x.kg === best.kg && x.r > best.r)) best = x;
+    var n = nextKg(e, x);
+    if (!best || n.kg > best.n.kg || (n.kg === best.n.kg && e1rm(x) > e1rm(best.x))) best = { x: x, n: n };
   }
-  return best;
+  return best ? best.x : null;
 }
 function suggest(e, last) {
   var t = last && topSet(e, last.sets); if (!t) return null;
-  var step = t.kg >= 40 ? 5 : 2.5;
   if (t.kg === 0 && t.r >= e.hi) return { kg: null, text: "Mit Zusatzgewicht arbeiten, z. B. eine 5-kg-Scheibe." };
-  if (t.r >= e.hi) {
-    var odd = Math.abs(t.kg / 2.5 - Math.round(t.kg / 2.5)) > 0.01; // cable stacks with uneven steps
-    if (odd) return { kg: round05(t.kg + 2.5), text: "Heute eine Stufe mehr als " + num(t.kg) + " kg (letztes Mal " + num(t.kg) + " × " + t.r + ")." };
-    return { kg: t.kg + step, text: "Heute " + num(t.kg + step) + " kg anpeilen (letztes Mal " + num(t.kg) + " × " + t.r + ")." };
-  }
-  if (t.r < e.lo) return { kg: Math.max(0, t.kg - step), text: "Heute " + num(Math.max(0, t.kg - step)) + " kg, letztes Mal waren " + num(t.kg) + " kg zu schwer." };
-  return { kg: t.kg, text: "Heute " + num(t.kg) + " kg halten und auf " + Math.min(e.hi, t.r + 1) + " Wdh. kommen." };
+  var n = nextKg(e, t), ref = num(t.kg) + " × " + t.r;
+  if (n.why === "up") return { kg: n.kg, text: "Heute " + num(n.kg) + " kg anpeilen (letztes Mal " + ref + ")." };
+  if (n.why === "hold") return { kg: n.kg, text: "Heute " + num(n.kg) + " kg halten und auf " + Math.min(e.hi, t.r + 1) + " Wdh. kommen." };
+  return { kg: n.kg, text: "Heute " + num(n.kg) + " kg anpeilen, umgerechnet aus " + ref + " auf " + e.lo + "–" + e.hi + " Wdh." };
 }
 function fmtSet(x) { return (x.kg != null ? num(x.kg) + " kg" : "–") + (x.r != null ? " × " + x.r : ""); }
 
@@ -345,7 +353,7 @@ function exProgress(key) {
   h += '<div class="tablewrap"><table><thead><tr><th>Datum</th><th>Arbeitssatz</th>' + (vo.e.back ? '<th>2. Satz</th>' : '') + '<th class="num">1RM ca.</th><th class="num">Δ</th></tr></thead><tbody>';
   var rows = history(key);
   rows.forEach(function (r, i) {
-    var w = r.sets[wi], b = vo.e.back ? r.sets[wi + 1] : null, p = pts.find(function (x) { return x.date === r.date; });
+    var w = topSet(vo.e, r.sets) || r.sets[wi], b = vo.e.back ? (w === r.sets[wi + 1] ? r.sets[wi] : r.sets[wi + 1]) : null, p = pts.find(function (x) { return x.date === r.date; });
     var prev = rows[i + 1] ? pts.find(function (x) { return x.date === rows[i + 1].date; }) : null;
     var dd = p && prev ? p.y - prev.y : null;
     h += '<tr><td>' + esc(fmtDate(r.date)) + '</td><td>' + (filled(w) ? esc(fmtSet(w)) : '<span class="hint">' + esc(setsText(vo.e, r.sets)) + '</span>') + '</td>' + (vo.e.back ? '<td>' + (filled(b) ? esc(fmtSet(b)) : "–") + '</td>' : '') +
