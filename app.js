@@ -97,29 +97,34 @@ function history(key, beforeId) {
   return sessionList().filter(function (s) { return s.id !== beforeId && s.log && (s.log[key] || []).some(filled); })
     .map(function (s) { return { date: s.date, sets: s.log[key] }; });
 }
+function dueDay(list) {
+  // the day whose last training is longest ago (never trained counts as longest), ties in plan order
+  var last = {}, due = null;
+  ORDER.forEach(function (id) {
+    var s = list.find(function (x) { return x.day === id; }); // list is newest first
+    last[id] = s ? s.date : "";
+    if (due === null || last[id] < last[due]) due = id;
+  });
+  return { day: due, last: last };
+}
 function nextDay() {
   var t = today(), list = sessionList();
   var todays = list.filter(function (s) { return s.date === t; });
   if (todays.length) return todays[0].day;
-  // current cycle = most recent trainings until a day repeats; suggest the first day not yet done
-  var done = [];
-  for (var i = 0; i < list.length; i++) { if (done.indexOf(list[i].day) >= 0) break; done.push(list[i].day); }
-  if (done.length >= ORDER.length) return ORDER[0];
-  for (var j = 0; j < ORDER.length; j++) if (done.indexOf(ORDER[j]) < 0) return ORDER[j];
-  return ORDER[0];
+  return dueDay(list).day;
 }
 function cycleDone() {
-  var list = sessionList(), done = [];
-  for (var i = 0; i < list.length; i++) { if (done.indexOf(list[i].day) >= 0) break; done.push(list[i].day); }
-  if (done.length >= ORDER.length) done = [];
-  return done;
+  // current round = days trained since the due day was last trained (today's training not counted)
+  var t = today(), due = dueDay(sessionList().filter(function (s) { return s.date < t; }));
+  return ORDER.filter(function (id) { return due.last[id] > due.last[due.day]; });
 }
 
 /* ================= feedback ================= */
 function judge(e, x) {
   if (!x || x.r == null) return null;
-  if (e.hi && x.r > e.hi) return { cls: "warn", text: x.r + " Wdh. liegt über dem Ziel. Nächstes Mal schwerer, sonst ist es kein echtes Versagen." };
-  if (e.hi && x.r === e.hi) return { cls: "good", text: "Obergrenze geschafft. Nächstes Mal eine Stufe mehr (ca. +2,5 kg)." };
+  var up = x.kg != null && e.hi && x.r >= e.hi ? " ca. " + num(nextKg(e, x).kg) + " kg" : " schwerer";
+  if (e.hi && x.r > e.hi) return { cls: "warn", text: x.r + " Wdh. liegt über dem Ziel. Nächstes Mal" + up + ", sonst ist es kein echtes Versagen." };
+  if (e.hi && x.r === e.hi) return { cls: "good", text: "Obergrenze geschafft. Nächstes Mal" + up + "." };
   if (x.r >= e.lo) return { cls: "good", text: "Im Zielbereich. Gewicht halten, bis du " + e.hi + " schaffst." };
   return { cls: "bad", text: "Unter dem Ziel. Nächstes Mal ca. " + num(nextKg(e, x).kg) + " kg für " + e.lo + "–" + e.hi + " Wdh." };
 }
@@ -226,10 +231,13 @@ function setsText(e, sets) {
 }
 function nextKg(e, x) {
   // weight to aim for next time, derived from a single set
-  var step = x.kg >= 40 ? 5 : 2.5;
   if (x.r >= e.hi) {
+    // at or above the top of the range: weight for the bottom of the range from the estimated 1RM,
+    // in whole equipment steps above the old weight, at least one step
     var odd = Math.abs(x.kg / 2.5 - Math.round(x.kg / 2.5)) > 0.01; // cable stacks with uneven steps
-    return { kg: odd ? round05(x.kg + 2.5) : x.kg + step, why: "up" };
+    var step = odd || x.kg < 40 ? 2.5 : 5;
+    var n = Math.max(1, Math.floor((e1rm(x) / (1 + e.lo / 30) - x.kg) / step + 1e-9));
+    return { kg: round05(x.kg + n * step), why: "up" };
   }
   if (x.r >= e.lo) return { kg: x.kg, why: "hold" };
   // below the target range: convert the estimated 1RM to a weight for the upper rep target
